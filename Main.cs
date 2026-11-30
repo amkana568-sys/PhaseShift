@@ -1,4 +1,3 @@
-
 using Godot;
 using System;
 using System.Collections.Generic;
@@ -8,18 +7,20 @@ public partial class Main : Node2D
 	private const float Speed = 310f;
 	private const float Gravity = 1200f;
 	private const float JumpForce = -480f;
+	private const float PlayerFallLimit = 1050f;
 
 	private CharacterBody2D _player = null!;
-	private Camera2D _camera = null!;
-
 	private Label _statusLabel = null!;
 	private Label _messageLabel = null!;
 
 	private readonly List<PhasePlatform> _platforms = new();
+	private readonly List<Area2D> _crystals = new();
 	private readonly RandomNumberGenerator _rng = new();
 
-	private int _phase = 0;
+	private int _phase = 0; // 0 — синее измерение, 1 — оранжевое
 	private int _score = 0;
+	private int _distanceScore = 0;
+	private int _crystalCount = 0;
 	private bool _gameOver = false;
 
 	private float _lastPlatformRight = 400f;
@@ -28,10 +29,10 @@ public partial class Main : Node2D
 	public override void _Ready()
 	{
 		_rng.Randomize();
-
 		ConfigureControls();
 		CreateInterface();
 		StartGame();
+		QueueRedraw();
 	}
 
 	// Настройка управления
@@ -55,7 +56,6 @@ public partial class Main : Node2D
 			{
 				PhysicalKeycode = key
 			};
-
 			InputMap.ActionAddEvent(action, keyEvent);
 		}
 	}
@@ -74,10 +74,10 @@ public partial class Main : Node2D
 			UpdateInterface();
 			GetViewport().SetInputAsHandled();
 		}
-
-		if (keyEvent.PhysicalKeycode == Key.R && _gameOver)
+		else if (keyEvent.PhysicalKeycode == Key.R && _gameOver)
 		{
 			StartGame();
+			GetViewport().SetInputAsHandled();
 		}
 	}
 
@@ -88,46 +88,35 @@ public partial class Main : Node2D
 			return;
 
 		float dt = (float)delta;
-
-		float direction = Input.GetAxis(
-			"move_left", "move_right"
-		);
+		float direction = Input.GetAxis("move_left", "move_right");
 
 		Vector2 velocity = _player.Velocity;
-
 		velocity.X = direction * Speed;
 		velocity.Y += Gravity * dt;
 
 		if (Input.IsActionJustPressed("jump") && _player.IsOnFloor())
-		{
 			velocity.Y = JumpForce;
-		}
 
 		_player.Velocity = velocity;
 		_player.MoveAndSlide();
 
-		// Генерация новых платформ впереди игрока
+		// Создаём платформы впереди персонажа
 		while (_lastPlatformRight < _player.GlobalPosition.X + 1450f)
-		{
 			GeneratePlatform();
-		}
 
-		// Удаление старых платформ
 		RemoveOldPlatforms();
+		RemoveOldCrystals();
 
-		// Подсчет очков
-		_score = Math.Max(
-			_score,
+		// Очки за пройденное расстояние плюс бонусы за кристаллы
+		_distanceScore = Math.Max(
+			_distanceScore,
 			Math.Max(0, (int)(_player.GlobalPosition.X / 10f))
 		);
-
+		_score = _distanceScore + _crystalCount * 50;
 		UpdateInterface();
 
-		// Проверка падения
-		if (_player.GlobalPosition.Y > 1050f)
-		{
+		if (_player.GlobalPosition.Y > PlayerFallLimit)
 			GameOver();
-		}
 	}
 
 	// Создание интерфейса
@@ -139,10 +128,9 @@ public partial class Main : Node2D
 		_statusLabel = new Label
 		{
 			Position = new Vector2(20, 15),
-			Size = new Vector2(850, 40),
+			Size = new Vector2(1100, 40),
 			Text = "ОЧКИ: 0"
 		};
-
 		_statusLabel.AddThemeFontSizeOverride("font_size", 24);
 		_statusLabel.AddThemeColorOverride("font_color", Colors.White);
 		canvas.AddChild(_statusLabel);
@@ -150,27 +138,27 @@ public partial class Main : Node2D
 		Label controlsLabel = new()
 		{
 			Position = new Vector2(20, 55),
-			Size = new Vector2(900, 35),
-			Text = "A/D или стрелки — движение | SPACE — прыжок | Q — смена измерения"
+			Size = new Vector2(1100, 35),
+			Text = "A/D или стрелки — движение | ПРОБЕЛ — прыжок | Q — смена измерения"
 		};
-
 		controlsLabel.AddThemeFontSizeOverride("font_size", 16);
 		controlsLabel.AddThemeColorOverride("font_color", Colors.LightGray);
 		canvas.AddChild(controlsLabel);
 
 		_messageLabel = new Label
 		{
-			Position = new Vector2(250, 230),
-			Size = new Vector2(650, 140),
+			Position = new Vector2(250, 210),
+			Size = new Vector2(650, 180),
 			HorizontalAlignment = HorizontalAlignment.Center,
 			VerticalAlignment = VerticalAlignment.Center,
 			Text = "ИГРА ОКОНЧЕНА\nНажми R, чтобы начать заново",
 			Visible = false
 		};
-
 		_messageLabel.AddThemeFontSizeOverride("font_size", 30);
 		_messageLabel.AddThemeColorOverride("font_color", Colors.White);
 		canvas.AddChild(_messageLabel);
+
+		UpdateInterface();
 	}
 
 	private void UpdateInterface()
@@ -179,9 +167,8 @@ public partial class Main : Node2D
 			return;
 
 		string phaseName = _phase == 0 ? "СИНЕЕ" : "ОРАНЖЕВОЕ";
-
 		_statusLabel.Text =
-			$"ОЧКИ: {_score}        ИЗМЕРЕНИЕ: {phaseName} (Q)";
+			$"ОЧКИ: {_score}     КРИСТАЛЛЫ: {_crystalCount}     ИЗМЕРЕНИЕ: {phaseName} (Q)";
 	}
 
 	// Создание персонажа
@@ -191,8 +178,8 @@ public partial class Main : Node2D
 		{
 			Name = "Player",
 			Position = new Vector2(100, 490),
-			CollisionLayer = 1,
-			CollisionMask = 1
+			CollisionLayer = 1u,
+			CollisionMask = 1u
 		};
 
 		CollisionShape2D collision = new()
@@ -202,7 +189,6 @@ public partial class Main : Node2D
 				Size = new Vector2(28, 44)
 			}
 		};
-
 		_player.AddChild(collision);
 
 		Polygon2D visual = new()
@@ -214,28 +200,23 @@ public partial class Main : Node2D
 				new(14, 22),
 				new(-14, 22)
 			},
-			Color = new Color(0.9f, 0.95f, 1f)
+			Color = new Color(0.9f, 0.95f, 1f),
+			ZIndex = 5
 		};
-
 		_player.AddChild(visual);
 
-		_camera = new Camera2D
+		Camera2D camera = new()
 		{
 			Enabled = true,
 			PositionSmoothingEnabled = true,
 			PositionSmoothingSpeed = 5f
 		};
-
-		_player.AddChild(_camera);
+		_player.AddChild(camera);
 		AddChild(_player);
 	}
 
 	// Создание платформы
-	private void CreatePlatform(
-		float centerX,
-		float centerY,
-		float width,
-		int phase)
+	private void CreatePlatform(float centerX, float centerY, float width, int phase)
 	{
 		bool active = phase == -1 || phase == _phase;
 
@@ -246,8 +227,7 @@ public partial class Main : Node2D
 			CollisionMask = 1u
 		};
 
-		float height = 20f;
-
+		const float height = 20f;
 		CollisionShape2D collision = new()
 		{
 			Shape = new RectangleShape2D
@@ -255,21 +235,9 @@ public partial class Main : Node2D
 				Size = new Vector2(width, height)
 			}
 		};
-
 		body.AddChild(collision);
 
-		Color color;
-
-		if (phase == -1)
-			color = new Color(0.45f, 0.52f, 0.65f);
-		else if (phase == 0)
-			color = new Color(0.1f, 0.8f, 1f);
-		else
-			color = new Color(1f, 0.48f, 0.12f);
-
-		if (!active && phase != -1)
-			color = color.Darkened(0.7f);
-
+		Color color = GetPlatformColor(phase, active);
 		Polygon2D visual = new()
 		{
 			Polygon = new Vector2[]
@@ -281,7 +249,6 @@ public partial class Main : Node2D
 			},
 			Color = color
 		};
-
 		body.AddChild(visual);
 		AddChild(body);
 
@@ -294,15 +261,27 @@ public partial class Main : Node2D
 		});
 	}
 
-	// Процедурная генерация платформ
+	private Color GetPlatformColor(int phase, bool active)
+	{
+		if (phase == -1)
+			return new Color(0.45f, 0.52f, 0.65f);
+
+		if (phase == 0)
+			return active
+				? new Color(0.1f, 0.8f, 1f)
+				: new Color(0.04f, 0.22f, 0.3f);
+
+		return active
+			? new Color(1f, 0.48f, 0.12f)
+			: new Color(0.3f, 0.12f, 0.04f);
+	}
+
+	// Процедурная генерация платформ и кристаллов
 	private void GeneratePlatform()
 	{
 		float width = _rng.RandfRange(150f, 220f);
 		float gap = _rng.RandfRange(80f, 125f);
-
-		float centerX =
-			_lastPlatformRight + gap + width / 2f;
-
+		float centerX = _lastPlatformRight + gap + width / 2f;
 		float centerY = Mathf.Clamp(
 			_lastPlatformY + _rng.RandfRange(-65f, 65f),
 			400f,
@@ -310,38 +289,82 @@ public partial class Main : Node2D
 		);
 
 		int platformPhase = (int)_rng.RandiRange(0, 1);
+		CreatePlatform(centerX, centerY, width, platformPhase);
 
-		CreatePlatform(
-			centerX,
-			centerY,
-			width,
-			platformPhase
-		);
+		// Не на каждой платформе появляется кристалл
+		if (_rng.Randf() < 0.45f)
+			CreateCrystal(centerX, centerY - 48f);
 
 		_lastPlatformRight = centerX + width / 2f;
 		_lastPlatformY = centerY;
 	}
 
-	// Обновление доступности платформ
+	// Создание собираемого кристалла
+	private void CreateCrystal(float x, float y)
+	{
+		Area2D crystal = new()
+		{
+			Name = "Crystal",
+			Position = new Vector2(x, y),
+			CollisionLayer = 0u,
+			CollisionMask = 1u,
+			Monitoring = true,
+			Monitorable = true,
+			ZIndex = 3
+		};
+
+		CollisionShape2D collision = new()
+		{
+			Shape = new CircleShape2D
+			{
+				Radius = 15f
+			}
+		};
+		crystal.AddChild(collision);
+
+		Polygon2D visual = new()
+		{
+			Polygon = new Vector2[]
+			{
+				new(0, -17),
+				new(12, -5),
+				new(9, 10),
+				new(0, 17),
+				new(-9, 10),
+				new(-12, -5)
+			},
+			Color = new Color(0.15f, 0.92f, 1f),
+			ZIndex = 1
+		};
+		crystal.AddChild(visual);
+
+		crystal.BodyEntered += body =>
+		{
+			if (body != _player || _gameOver || !IsInstanceValid(crystal))
+				return;
+
+			_crystalCount++;
+			_score = _distanceScore + _crystalCount * 50;
+			_crystals.Remove(crystal);
+			crystal.QueueFree();
+			UpdateInterface();
+		};
+
+		AddChild(crystal);
+		_crystals.Add(crystal);
+	}
+
+	// Обновление доступности платформ при смене измерения
 	private void UpdatePlatforms()
 	{
 		foreach (PhasePlatform platform in _platforms)
 		{
-			bool active =
-				platform.Phase == -1 ||
-				platform.Phase == _phase;
+			if (!IsInstanceValid(platform.Body) || !IsInstanceValid(platform.Visual))
+				continue;
 
+			bool active = platform.Phase == -1 || platform.Phase == _phase;
 			platform.Body.CollisionLayer = active ? 1u : 0u;
-
-			if (platform.Phase == 0)
-				platform.Visual.Color = active
-					? new Color(0.1f, 0.8f, 1f)
-					: new Color(0.04f, 0.22f, 0.3f);
-
-			if (platform.Phase == 1)
-				platform.Visual.Color = active
-					? new Color(1f, 0.48f, 0.12f)
-					: new Color(0.3f, 0.12f, 0.04f);
+			platform.Visual.Color = GetPlatformColor(platform.Phase, active);
 		}
 	}
 
@@ -351,11 +374,31 @@ public partial class Main : Node2D
 		for (int i = _platforms.Count - 1; i >= 0; i--)
 		{
 			PhasePlatform platform = _platforms[i];
-
 			if (platform.Right < _player.GlobalPosition.X - 900f)
 			{
-				platform.Body.QueueFree();
+				if (IsInstanceValid(platform.Body))
+					platform.Body.QueueFree();
 				_platforms.RemoveAt(i);
+			}
+		}
+	}
+
+	// Удаление кристаллов, оставшихся далеко позади
+	private void RemoveOldCrystals()
+	{
+		for (int i = _crystals.Count - 1; i >= 0; i--)
+		{
+			Area2D crystal = _crystals[i];
+			if (!IsInstanceValid(crystal))
+			{
+				_crystals.RemoveAt(i);
+				continue;
+			}
+
+			if (crystal.GlobalPosition.X < _player.GlobalPosition.X - 900f)
+			{
+				crystal.QueueFree();
+				_crystals.RemoveAt(i);
 			}
 		}
 	}
@@ -368,16 +411,23 @@ public partial class Main : Node2D
 			if (IsInstanceValid(platform.Body))
 				platform.Body.QueueFree();
 		}
-
 		_platforms.Clear();
+
+		foreach (Area2D crystal in _crystals)
+		{
+			if (IsInstanceValid(crystal))
+				crystal.QueueFree();
+		}
+		_crystals.Clear();
 
 		if (IsInstanceValid(_player))
 			_player.QueueFree();
 
 		_phase = 0;
 		_score = 0;
+		_distanceScore = 0;
+		_crystalCount = 0;
 		_gameOver = false;
-
 		_lastPlatformRight = 400f;
 		_lastPlatformY = 570f;
 
@@ -387,7 +437,7 @@ public partial class Main : Node2D
 		// Стартовая нейтральная платформа
 		CreatePlatform(150f, 570f, 500f, -1);
 
-		// Создание начального участка уровня
+		// Начальный участок уровня
 		for (int i = 0; i < 12; i++)
 			GeneratePlatform();
 
@@ -400,7 +450,7 @@ public partial class Main : Node2D
 		_gameOver = true;
 		_messageLabel.Visible = true;
 		_messageLabel.Text =
-			$"ИГРА ОКОНЧЕНА\nТВОЙ РЕЗУЛЬТАТ: {_score}\nНажми R для перезапуска";
+			$"ИГРА ОКОНЧЕНА\nТВОЙ РЕЗУЛЬТАТ: {_score}\nКРИСТАЛЛЫ: {_crystalCount}\nНажми R для перезапуска";
 	}
 
 	// Фон игрового мира
@@ -415,7 +465,6 @@ public partial class Main : Node2D
 		{
 			float x = -3000 + i * 570;
 			float y = 80 + (i * 137) % 850;
-
 			DrawCircle(
 				new Vector2(x, y),
 				2f,
