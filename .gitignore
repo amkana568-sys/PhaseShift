@@ -1,0 +1,11 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Godot C# и .NET
+.mono/
+bin/
+obj/
+.vs/
+*.csproj.user
+*.sln.docstates
